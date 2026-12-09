@@ -698,12 +698,13 @@ function vList(){
 /* ============ 新規追加 ============ */
 function vNew(){
   if(!S.canWrite) return `<div class="empty">閲覧モードでは追加できません。</div>`;
-  return `${head("人を追加","名前だけでも登録できます。面談後に文字起こしを貼れば残りは自動で埋まります")}
+  return `${head("人を追加","名前だけでも登録できます。文字起こしを貼れば名前やプロフィールも自動で入ります")}
+  ${newAiCard()}
   <section class="card stack" style="max-width:760px">
     <div class="fields">
       <label class="f">名前（必須）<input id="n_name" type="text" data-d="n_name" value="${esc(draft("n_name"))}"></label>
     </div>
-    <details><summary>詳しい情報を追加（任意）</summary><div class="fields">
+    <details ${S.d.n_ai?"open":""}><summary>詳しい情報を追加（任意）</summary><div class="fields">
       <label class="f">ふりがな<input id="n_kana" type="text" data-d="n_kana" value="${esc(draft("n_kana"))}"></label>
       <label class="f">年齢<input id="n_age" type="text" data-d="n_age" value="${esc(draft("n_age"))}" placeholder="例：24"></label>
       <label class="f">職業・仕事<input type="text" data-d="n_job" value="${esc(draft("n_job"))}"></label>
@@ -850,6 +851,90 @@ ${transcript.slice(0,60000)}
  "temp": "A|B|C（A=今すぐ動ける、B=関心あり、C=関係づくり中）"
 }
 statusUpdatesは、会話の中で提案した・つないだ・申し込んだ等がはっきりしている場合だけ入れてください。fitは相性が中以上の事業だけ。nextActionsは1〜3個。`;
+}
+function newPersonPrompt(transcript){
+  const statusList = biz().map(b=>`${b.key}: ${b.statuses.map(s=>s[0]).join(" / ")}`).join("\n");
+  return `あなたはAiMのメンバーの人脈リスト整理を手伝います。以下はメンバーが新しく知り合った人（まだリストに登録していない人）との会話の文字起こしです。相手（メンバー本人ではない方）について読み取り、リストに登録する情報をまとめてください。
+
+${BRIEF}
+
+【事業ごとに使えるステータス】
+${statusList}
+
+【今日の日付】${today()}
+
+【文字起こし】
+${transcript.slice(0,60000)}
+
+次のJSONオブジェクトだけを返してください（説明文は不要）。相手の情報だけを入れ、メンバー本人の情報は入れないこと。文字起こしから読み取れないことは空文字や空配列にしてください。推測で埋めないこと。
+{
+ "name": "相手の名前（呼ばれ方でもよい）",
+ "kana": "ふりがな（分かる場合だけ）",
+ "summary": "今回の会話で分かった現状を2〜3文で",
+ "profile": {"age":"","job":"","area":"","family":"","hobbies":"","personality":"","relation":"どこで・どう知り合ったか","referrer":"紹介者","sns":"SNSや連絡先"},
+ "entry": "最初につなぐと良さそうな事業のkey（なければ空）",
+ "needs": ["本人が望んでいること"],
+ "frustrations": ["不満・困りごと"],
+ "talkPoints": ["この人に伝えると響く内容を、具体的な言い回しで最大4つ"],
+ "avoid": ["避けたほうがいい話や言い方"],
+ "fit": [{"biz":"事業のkey","level":"高|中|低","reason":"会話のどの発言からそう言えるか"}],
+ "statusUpdates": [{"biz":"事業のkey","status":"上の一覧にあるステータス名"}],
+ "nextActions": [{"text":"次にやること（誰に何をするか具体的に）","due":"YYYY-MM-DD"}],
+ "temp": "A|B|C（A=今すぐ動ける、B=関心あり、C=関係づくり中）"
+}
+statusUpdatesは、会話の中で提案した・つないだ・申し込んだ等がはっきりしている場合だけ入れてください。fitは相性が中以上の事業だけ。nextActionsは1〜3個。`;
+}
+function newApply(r){
+  const pr=r.profile||{};
+  const map={n_name:r.name,n_kana:r.kana,n_age:pr.age,n_job:pr.job,n_area:pr.area,n_relation:pr.relation,n_sns:pr.sns,n_referrer:pr.referrer};
+  for(const [k,v] of Object.entries(map)) if(v && !String(draft(k)).trim()) S.d[k]=String(v);
+  if(!draft("n_entry") && bizBy(r.entry)) S.d.n_entry=r.entry;
+  if(!draft("n_temp") && ["A","B","C"].includes(r.temp)) S.d.n_temp=r.temp;
+  S.d.n_ai=r; S.ui.newAi={};
+  render();
+  if(!String(draft("n_name")).trim()) toast("名前が読み取れませんでした。名前を入れてください"); else toast("読み取りました。内容を確認してください");
+}
+async function runNewAnalyze(){
+  const tr=draft("n_tr").trim();
+  if(!tr){ S.ui.newAi={msg:"文字起こしを貼り付けてください"}; render(); return; }
+  S.ui.newAi={busy:true}; render();
+  try{
+    const r = await S.sample.json(newPersonPrompt(tr));
+    if(!r || typeof r!=="object") throw {code:"invalid_json"};
+    newApply(r);
+  }catch(e){
+    if(e.code==="not_granted"||e.code==="sampling_disabled") S.sample=null;
+    S.ui.newAi={msg: aiErr(e)}; render();
+  }
+}
+function newAiCard(){
+  const st=S.ui.newAi||{}; const r=S.d.n_ai;
+  const li = a => (a&&a.length)?`<ul class="dots">${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:`<span class="muted small">なし</span>`;
+  const pv = r ? `<div class="preview">
+      <div class="between"><h3>読み取った内容</h3><button class="btn sm" data-act="newDiscardAI">読み取りを取り消す</button></div>
+      ${r.summary?`<p style="margin:6px 0">${esc(r.summary)}</p>`:""}
+      <div class="blk"><b class="small">ニーズ</b>${li(r.needs)}</div>
+      <div class="blk"><b class="small">不満・困りごと</b>${li(r.frustrations)}</div>
+      <div class="blk"><b class="small">伝えると響くこと</b>${li(r.talkPoints)}</div>
+      <div class="blk"><b class="small">次にやること</b>${li((r.nextActions||[]).map(a=>`${/^\d{4}-\d\d-\d\d$/.test(a.due||"")?md(a.due)+" ":""}${a.text||""}`))}</div>
+      <p class="hint">内容を確認して「追加して開く」を押すと、これらも一緒に保存されます</p>
+    </div>` : "";
+  return `<section class="card stack" style="max-width:760px;gap:12px">
+    <div class="between"><h2>文字起こしから入れる（任意）</h2><span class="ailabel">${icon("spark")} AI</span></div>
+    <p class="hint" style="margin:-6px 0 0">面談や通話の文字起こしを貼ると、名前・プロフィール・ニーズなどを読み取って下のフォームに入れます</p>
+    <label class="f">面談・通話の文字起こしを貼り付け<textarea id="n_tr" rows="${r?3:6}" data-d="n_tr" placeholder="Zoom・tl;dv・スマホの文字起こしなど、そのまま貼り付けてOK">${esc(draft("n_tr"))}</textarea></label>
+    <div class="row" style="align-items:flex-end">
+      <label class="f" style="width:150px">面談日<input id="n_trd" type="date" data-d="n_trd" value="${esc(draft("n_trd",today()))}"></label>
+      ${S.sample?`<button class="btn pri" data-act="newAnalyze" ${st.busy?"disabled":""}>${icon("spark")}${st.busy?"読み取り中…":"AIで読み取る"}</button>`:""}
+      <button class="btn" data-act="newCopyPrompt">AI用にコピー</button>
+    </div>
+    ${st.msg?`<p class="hint" style="color:var(--bad)">${esc(st.msg)}</p>`:""}
+    ${S.sample?"":`<p class="hint">「AI用にコピー」→ ClaudeなどのAIに貼る → 返ってきた答え（JSON）を下に貼って「読み込む」。</p>`}
+    <details ${S.sample||r?"":"open"}><summary class="small muted">AIの返答（JSON）を貼り付け</summary>
+      <textarea id="n_js" rows="3" data-d="n_js" placeholder='{"name": ...}' style="margin-top:6px">${esc(draft("n_js"))}</textarea>
+      <button class="btn sm" data-act="newLoadJson" style="margin-top:6px">読み込む</button></details>
+    ${pv}
+  </section>`;
 }
 function aiPanel(p){
   const id=p.id; const st=S.ai[id]||{}; const res = st.result;
@@ -1522,7 +1607,21 @@ async function onAct(e, el, a, pid){
       el.textContent="追加中…";
       const data={name,kana:draft("n_kana").trim(),entry:draft("n_entry"),temp:draft("n_temp"),consent:!!draft("n_consent",false),memo:draft("n_memo").trim(),
         profile:{job:draft("n_job").trim(),area:draft("n_area").trim(),age:draft("n_age").trim(),relation:draft("n_relation").trim(),sns:draft("n_sns").trim(),referrer:draft("n_referrer").trim()},biz:{},needs:[],frustrations:[],talkPoints:[],avoid:[],actions:[],createdAt:now,updatedAt:now};
-      const ok=await safe(async()=>{ await store.setPerson(id,data); if(!S.logs.some(l=>l.personId===id && l.type==="new")) await store.addLog({personId:id,type:"new",text:"リストに追加"}); },"追加しました");
+      const r=S.d.n_ai; const trDate=draft("n_trd",today())||today();
+      if(r){
+        const strs=a=>(Array.isArray(a)?a:[]).map(x=>String(x||"").trim()).filter(Boolean);
+        if(r.summary) data.summary=String(r.summary);
+        for(const k of ["family","hobbies","personality"]) if((r.profile||{})[k]) data.profile[k]=String(r.profile[k]);
+        data.needs=uniq(strs(r.needs)); data.frustrations=uniq(strs(r.frustrations)); data.talkPoints=strs(r.talkPoints); data.avoid=strs(r.avoid);
+        const fit={}; for(const x of (r.fit||[])) if(x && bizBy(x.biz)) fit[x.biz]={level:String(x.level||""),reason:String(x.reason||"")};
+        if(Object.keys(fit).length) data.fit=fit;
+        data.actions=(r.nextActions||[]).filter(a=>a&&a.text).map(a=>({id:uid(),text:String(a.text),due:/^\d{4}-\d\d-\d\d$/.test(a.due||"")?a.due:"",done:false}));
+      }
+      const ok=await safe(async()=>{ await store.setPerson(id,data); if(!S.logs.some(l=>l.personId===id && l.type==="new")) await store.addLog({personId:id,type:"new",text:"リストに追加"});
+        if(r && !S.logs.some(l=>l.personId===id && l.type==="meeting")){
+          await store.addLog({personId:id,type:"meeting",date:trDate,text:r.summary?String(r.summary):"面談"});
+          for(const u of (r.statusUpdates||[])){ const b=u&&bizBy(u.biz); if(b && b.statuses.some(x=>x[0]===u.status)) await changeStatus(id,u.biz,u.status,trDate); }
+        } },"追加しました");
       if(!ok){ el.textContent="追加して開く"; return; }
       for(const k of Object.keys(S.d)) if(k.startsWith("n_")) delete S.d[k];
       location.hash="#person-"+id; return;
@@ -1595,6 +1694,15 @@ async function onAct(e, el, a, pid){
       S.ai[pid] = r ? {result:r} : {msg:"JSONとして読み取れませんでした。AIの返答の { から } までを貼ってください。"}; render(); return;
     }
     case "applyAI": await applyAI(pid); return;
+    case "newAnalyze": runNewAnalyze(); return;
+    case "newCopyPrompt": { const tr=draft("n_tr").trim(); if(!tr){ toast("先に文字起こしを貼り付けてください"); return; } copyText(newPersonPrompt(tr)); return; }
+    case "newLoadJson": {
+      const raw=draft("n_js").trim(); let r=null;
+      try{ const m=raw.match(/\{[\s\S]*\}/); r=JSON.parse(m?m[0]:raw); }catch(_){}
+      if(r && typeof r==="object") newApply(r); else { S.ui.newAi={msg:"JSONとして読み取れませんでした。AIの返答の { から } までを貼ってください。"}; render(); }
+      return;
+    }
+    case "newDiscardAI": delete S.d.n_ai; S.ui.newAi={}; render(); return;
     case "discardAI": delete S.ai[pid]; render(); return;
     /* LINE共有 */
     case "newHo": hoLoad(null, pid||""); goShare(); return;
